@@ -228,6 +228,53 @@ end
 end
 
 # ---------------------------------------------------------------------------
+# backward! の scratch を使い回しても勾配が変わらないこと
+#    scratch の近傍リストには前回の逆行の終わり（= 軌道の先頭）の近傍が残る。
+#    次の逆行は軌道の終端から始まるので、組み直さないと最初の数ステップが
+#    別の時刻の近傍で計算されてしまう。
+# ---------------------------------------------------------------------------
+@testset "backward! の scratch 再利用で勾配が変わらない" begin
+    dp = 0.02
+    p = SPHParams{T}(h = 1.3 * dp, m = dp^2, rho0 = 1.0, c = 10.0, mu = 0.02,
+                     dt = 2e-4, Lx = 1.0, Ly = 1.0, kw = 1e4, ngx = 9, ngy = 9)
+    N = 12 * 12
+    X0 = zeros(T, 2, N)
+    V0 = zeros(T, 2, N)
+    for k in 1:N
+        X0[1, k] = 0.3 + dp * ((k - 1) % 12)
+        X0[2, k] = 0.3 + dp * ((k - 1) ÷ 12)
+        # 上下で逆向きに滑らせ、始端と終端で近傍の顔ぶれを変える
+        V0[1, k] = 1.5 * sin(9 * X0[2, k])
+        V0[2, k] = 1.5 * sin(9 * X0[1, k])
+    end
+    th = KernelAbstractions.zeros(backend, T, p.ngy, p.ngx)
+    # interval の倍数 + 1 だと、逆行後にリストの寿命が残る
+    nsteps = 401
+    interval = 4
+
+    st = State(backend, X0, V0, p; interval)
+    tape = Tape(backend, N, nsteps, p)
+    simulate!(st, th, p, backend, nsteps; tape)
+    seed = Array(st.X) .- T(0.3)
+
+    ws = AdjointWorkspace(backend, N, p)
+    grad(; kw...) = begin
+        backward!(ws, tape, th, p, backend; seedX = seed, seedV = zero(seed), interval, kw...)
+        (Array(ws.gX), Array(ws.gV), Array(ws.gtheta))
+    end
+    ref = map(copy, grad())
+
+    scratch = State(backend, X0, V0, p; interval)
+    for _ in 1:2                       # 2 回目が「使い回し」
+        gX, gV, gth = map(copy, grad(; scratch))
+        @test gX ≈ ref[1] rtol = 1e-12
+        @test gV ≈ ref[2] rtol = 1e-12
+        @test gth ≈ ref[3] rtol = 1e-12
+        @test scratch.nl.age < interval   # リストの寿命が残っている（この問題の前提）
+    end
+end
+
+# ---------------------------------------------------------------------------
 # 4. 設計場が効いていること（抗力が入ると粒子が遅くなる）
 # ---------------------------------------------------------------------------
 @testset "Brinkman 抗力が効いている" begin

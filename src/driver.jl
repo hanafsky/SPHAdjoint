@@ -155,6 +155,11 @@ function backward!(ws::AdjointWorkspace, tape::Tape, theta, p::SPHParams{T}, bac
                         skin, interval, maxnb, layout)
     end
 
+    # 使い回しの `scratch` には前回の逆行の終わり（軌道の先頭）で作った近傍リストが
+    # 残っている。ここからは軌道の終端なので、初回扱いにして必ず組み直させる。
+    # （組み直さないと最初の最大 interval-1 ステップの勾配が静かにずれる）
+    scratch.nl.age = typemax(Int)
+
     for n in length(tape):-1:1
         _tape_load!(backend)(scratch.X, tape.X, n; ndrange = N)
         _tape_load!(backend)(scratch.V, tape.V, n; ndrange = N)
